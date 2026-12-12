@@ -61,9 +61,16 @@ def build_flow_frame(payload):
         return pd.DataFrame(), data
 
     df = pd.json_normalize(rows)
+    # التعرّف على سعر التنفيذ حتى لو أعاده المصدر باسم متداخل مثل contract.strike
+    strike_aliases = [c for c in df.columns if str(c).lower().split(".")[-1] in
+                      ("strike", "strikeprice", "strike_price", "optionstrike")]
+    if "سعر التنفيذ" not in df.columns and strike_aliases:
+        df = df.rename(columns={strike_aliases[0]: "سعر التنفيذ"})
     # إزالة عمود الفهرس/المعرف التقني إن وجد، مع الاحتفاظ به داخل التفاصيل فقط
     aliases = {
         "ticker": "الرمز", "symbol": "الرمز",
+        "strike": "سعر التنفيذ", "Strike": "سعر التنفيذ", "strikePrice": "سعر التنفيذ",
+        "strike_price": "سعر التنفيذ", "optionStrike": "سعر التنفيذ",
         "expiry": "تاريخ الانتهاء", "expiration": "تاريخ الانتهاء",
         "expiryBucket": "مدة الانتهاء", "daysToExpiry": "أيام للانتهاء",
         "type": "نوع العقد", "optionType": "نوع العقد", "right": "نوع العقد",
@@ -145,7 +152,7 @@ try:
         if "القيمة التقديرية ($)" in filtered.columns:
             m4.metric("القيمة التقديرية", money(filtered["القيمة التقديرية ($)"].fillna(0).sum()))
 
-        preferred = ["الرمز", "نوع العقد", "تاريخ الانتهاء", "مدة الانتهاء",
+        preferred = ["الرمز", "نوع العقد", "سعر التنفيذ", "تاريخ الانتهاء", "مدة الانتهاء",
                      "أيام للانتهاء", "عدد العقود المتداولة", "حجم التداول",
                      "العقود المفتوحة", "الحجم / العقود المفتوحة",
                      "القيمة التقديرية ($)", "نسبة Put/Call", "تاريخ الجلسة",
@@ -170,7 +177,9 @@ try:
                 option_type = str(row.get("نوع العقد", "—"))
                 badge = "🟢 CALL" if option_type == "CALL" else ("🔴 PUT" if option_type == "PUT" else option_type)
                 expiry = row.get("تاريخ الانتهاء", "—")
-                strike = first(row, "strike", "Strike", "strikePrice", default="—")
+                strike = row.get("سعر التنفيذ", first(row, "strike", "Strike", "strikePrice", "strike_price", default="—"))
+                if pd.isna(strike):
+                    strike = "—"
                 volume = first(row, "حجم التداول", "عدد العقود المتداولة", default="—")
                 oi = row.get("العقود المفتوحة", "—")
                 vol_oi = row.get("الحجم / العقود المفتوحة", "—")
@@ -178,7 +187,7 @@ try:
                 with st.container(border=True):
                     st.markdown(f"### {symbol}　{badge}")
                     a, b = st.columns(2)
-                    a.markdown(f"**Strike**\n\n{strike}")
+                    a.markdown(f"**سعر التنفيذ (Strike)**\n\n{strike}")
                     b.markdown(f"**الانتهاء**\n\n{expiry}")
                     c, d = st.columns(2)
                     c.markdown(f"**حجم العقود**\n\n{volume}")
