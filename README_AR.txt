@@ -1,7 +1,7 @@
-Quant Market — SquawkFlow integration
-1. Upload app.py and requirements.txt to the existing GitHub repository.
-2. Keep branch: main
-3. Streamlit main file: app.py
-4. SquawkFlow public endpoints need no account or API key.
-5. Options flow is aggregated and published at least 15 minutes after capture; it is NOT individual real-time prints.
-6. GEX values are derived market-structure data and must be read with their source timestamps.
+Quant Market v2
+- Improved Arabic options-flow table and layout.
+- Added ticker filter and CALL/PUT filter; choosing a ticker filters the rows to that ticker.
+- Sorts by estimated premium descending.
+- Keeps raw response in an expander for schema troubleshooting.
+- SquawkFlow flow is aggregated and delayed; not individual live order prints.
+Upload app.py and requirements.txt to the existing repository, branch main.

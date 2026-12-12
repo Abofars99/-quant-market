@@ -11,161 +11,212 @@ st.markdown("""
 <style>
 html, body, [class*="css"] { direction: rtl; text-align: right; }
 [data-testid="stAppViewContainer"] { direction: rtl; }
-h1,h2,h3,p,label,div { text-align: right; }
+[data-testid="stDataFrame"] { direction: ltr; }
+div[data-testid="stMetric"] { direction: rtl; }
 </style>
 """, unsafe_allow_html=True)
 
 API_BASE = "https://api.squawkflow.com"
 
 st.title("📊 Quant Market")
-st.caption("ماسح كمي للأسهم والخيارات — واجهة عربية")
-st.info("مصادر البيانات تختلف في التأخير. التدفقات المجمعة من SquawkFlow متأخرة 15 دقيقة على الأقل، وليست صفقات لحظية منفردة.")
+st.caption("ماسح كمي للأسهم والخيارات — نسخة محسّنة لعرض التدفقات والبحث حسب السهم")
+st.info("تنبيه: تدفقات الخيارات من المصدر مجمّعة ومتأخرة 15 دقيقة على الأقل؛ ليست أوامر تنفيذ منفردة لحظية.")
 
-@st.cache_data(ttl=25, show_spinner=False)
+@st.cache_data(ttl=30, show_spinner=False)
 def api_get(path, params=None):
-    r = requests.get(f"{API_BASE}{path}", params=params, timeout=15)
+    r = requests.get(f"{API_BASE}{path}", params=params, timeout=20)
     r.raise_for_status()
     payload = r.json()
-    if not payload.get("success", True):
-        raise ValueError(payload.get("error", {}).get("message", "API returned unsuccessful response"))
+    if isinstance(payload, dict) and payload.get("success") is False:
+        err = payload.get("error", {})
+        raise ValueError(err.get("message", "فشل طلب المصدر"))
     return payload
 
-def get_path(obj, path, default=None):
-    cur = obj
-    for part in path.split("."):
-        if isinstance(cur, dict):
-            cur = cur.get(part)
-        else:
-            return default
-    return default if cur is None else cur
+def extract_data(payload):
+    if isinstance(payload, dict):
+        return payload.get("data", payload)
+    return payload
 
-def show_json_metrics(data, preferred):
-    cols = st.columns(4)
-    shown = 0
-    for label, keys in preferred:
-        value = None
-        for key in keys:
-            value = get_path(data, key)
-            if value is not None:
+def first(row, *keys, default=None):
+    for key in keys:
+        if key in row and pd.notna(row[key]):
+            return row[key]
+    return default
+
+@st.cache_data(ttl=30, show_spinner=False)
+def load_flow():
+    return api_get("/api/v1/options/flow/unusual", {"limit": 250})
+
+def build_flow_frame(payload):
+    data = extract_data(payload)
+    rows = []
+    if isinstance(data, list):
+        rows = data
+    elif isinstance(data, dict):
+        for key in ("cells", "flows", "results", "items", "data"):
+            if isinstance(data.get(key), list):
+                rows = data[key]
                 break
-        if isinstance(value, (str, int, float)):
-            cols[shown % 4].metric(label, f"{value:,.2f}" if isinstance(value, (int,float)) else str(value))
-            shown += 1
-    if shown == 0:
-        st.json(data)
+    if not rows:
+        return pd.DataFrame(), data
 
-def fetch_gex():
-    return api_get("/api/v1/gex/spx")
+    df = pd.json_normalize(rows)
+    # إزالة عمود الفهرس/المعرف التقني إن وجد، مع الاحتفاظ به داخل التفاصيل فقط
+    aliases = {
+        "ticker": "الرمز", "symbol": "الرمز",
+        "expiry": "تاريخ الانتهاء", "expiration": "تاريخ الانتهاء",
+        "expiryBucket": "مدة الانتهاء", "daysToExpiry": "أيام للانتهاء",
+        "type": "نوع العقد", "optionType": "نوع العقد", "right": "نوع العقد",
+        "tradedContracts": "عدد العقود المتداولة",
+        "totalVolume": "حجم التداول", "volume": "حجم التداول",
+        "totalOpenInterest": "العقود المفتوحة", "openInterest": "العقود المفتوحة",
+        "volumeOiRatio": "الحجم / العقود المفتوحة", "volOi": "الحجم / العقود المفتوحة",
+        "estimatedPremium": "القيمة التقديرية ($)", "premium": "القيمة التقديرية ($)",
+        "putCallRatio": "نسبة Put/Call", "sessionDate": "تاريخ الجلسة",
+        "asOf": "وقت البيانات", "source": "المصدر"
+    }
+    # بعض الاستجابات تسبق الصفوف بمعرّف رقمي؛ لا نعرضه كأنه رمز السهم
+    df = df.rename(columns={k:v for k,v in aliases.items() if k in df.columns})
+    if "الرمز" not in df.columns:
+        return pd.DataFrame(), data
 
-def fetch_flow():
-    return api_get("/api/v1/options/flow/unusual", {"limit": 100})
+    df["الرمز"] = df["الرمز"].astype(str).str.upper().str.strip()
+    if "نوع العقد" in df.columns:
+        df["نوع العقد"] = df["نوع العقد"].astype(str).str.upper().replace({
+            "CALL": "CALL", "PUT": "PUT", "C": "CALL", "P": "PUT"
+        })
+    for col in ["عدد العقود المتداولة", "حجم التداول", "العقود المفتوحة",
+                "الحجم / العقود المفتوحة", "القيمة التقديرية ($)", "نسبة Put/Call",
+                "أيام للانتهاء"]:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+    # ترتيب العرض من أعلى قيمة تقديرية إلى الأقل
+    if "القيمة التقديرية ($)" in df.columns:
+        df = df.sort_values("القيمة التقديرية ($)", ascending=False, na_position="last")
+    return df, data
 
-st.header("مركز تدفقات الخيارات وGamma — SquawkFlow")
-left, right = st.columns(2)
-with left:
-    st.subheader("SPX Dealer Gamma")
+def money(v):
     try:
-        gex = fetch_gex()
-        gex_data = gex.get("data", {})
-        show_json_metrics(gex_data, [
-            ("SPX", ["spot", "spx", "underlyingPrice", "indexPrice"]),
-            ("Zero Gamma", ["zeroGamma", "zero_gamma", "gammaFlip", "gamma_flip"]),
-            ("Call Wall", ["callWall", "call_wall"]),
-            ("Put Wall", ["putWall", "put_wall"]),
-            ("Net GEX", ["netGex", "net_gex", "dealerGamma"]),
-        ])
-        meta = gex.get("meta", {})
-        st.caption(f"وقت المصدر: {meta.get('cached_at', gex_data.get('asOf', 'غير محدد'))} | التحديث التالي: {meta.get('next_update', 'غير محدد')}")
-        with st.expander("تفاصيل بيانات Gamma الخام"):
-            st.json(gex_data)
-    except Exception as e:
-        st.warning(f"تعذر جلب SPX Gamma حالياً: {e}")
+        return f"${float(v):,.0f}"
+    except Exception:
+        return "—"
 
-with right:
-    st.subheader("تدفقات الخيارات المجمعة")
-    try:
-        flow = fetch_flow()
-        flow_data = flow.get("data", {})
-        cells = flow_data.get("cells", []) if isinstance(flow_data, dict) else []
-        st.metric("عدد مجموعات النشاط", flow_data.get("cellCount", len(cells)) if isinstance(flow_data, dict) else len(cells))
-        st.caption(f"تاريخ الجلسة: {flow_data.get('sessionDate', 'غير محدد')} | أقدم وقت بيانات: {flow_data.get('oldestAsOf', 'غير محدد')}")
-        if cells:
-            df = pd.json_normalize(cells)
-            rename = {
-                "ticker":"الرمز", "symbol":"الرمز", "expiry":"الانتهاء",
-                "optionType":"النوع", "right":"النوع", "totalVolume":"إجمالي الحجم",
-                "totalOpenInterest":"العقود المفتوحة", "volumeOiRatio":"حجم/OI",
-                "estimatedPremium":"القيمة التقديرية", "tradedContracts":"العقود المتداولة",
-                "asOf":"وقت البيانات", "sessionDate":"تاريخ الجلسة"
-            }
-            df = df.rename(columns={k:v for k,v in rename.items() if k in df.columns})
-            st.dataframe(df, use_container_width=True, hide_index=True)
-        else:
-            st.info("لم ترجع واجهة المصدر مجموعات تدفق حالياً.")
-        st.caption("هذه بيانات مجمعة حسب الرمز والانتهاء ونوع العقد؛ لا تعرض كل تنفيذ منفرد أو Strike لكل صفقة.")
-        with st.expander("تفاصيل استجابة التدفقات"):
-            st.json(flow_data)
-    except Exception as e:
-        st.warning(f"تعذر جلب تدفقات الخيارات حالياً: {e}")
+st.header("تدفقات الخيارات")
+c1, c2, c3 = st.columns([1,1,1])
+with c1:
+    if st.button("🔄 تحديث التدفقات", use_container_width=True):
+        load_flow.clear()
+        st.rerun()
+with c2:
+    st.caption("المصدر: SquawkFlow")
+with c3:
+    st.caption("التحديث التلقائي: كل 30 ثانية عند إعادة تحميل الصفحة")
+
+try:
+    raw_flow = load_flow()
+    flow_df, flow_meta = build_flow_frame(raw_flow)
+
+    if flow_df.empty:
+        st.warning("لم تصل سجلات تدفق قابلة للعرض من المصدر حالياً. افتح تفاصيل الاستجابة لمعرفة شكل البيانات.")
+        with st.expander("استجابة المصدر الخام"):
+            st.json(flow_meta)
+    else:
+        symbols = sorted(flow_df["الرمز"].dropna().unique().tolist())
+        f1, f2 = st.columns([1,1])
+        with f1:
+            selected_symbol = st.selectbox("اختر السهم لعرض تدفقاته فقط", ["الكل"] + symbols, index=0)
+        with f2:
+            types = ["الكل"]
+            if "نوع العقد" in flow_df.columns:
+                types += sorted(flow_df["نوع العقد"].dropna().unique().tolist())
+            selected_type = st.selectbox("نوع العقد", types, index=0)
+
+        filtered = flow_df.copy()
+        if selected_symbol != "الكل":
+            filtered = filtered[filtered["الرمز"] == selected_symbol]
+        if selected_type != "الكل" and "نوع العقد" in filtered.columns:
+            filtered = filtered[filtered["نوع العقد"] == selected_type]
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("عدد السجلات", f"{len(filtered):,}")
+        m2.metric("عدد الأسهم", f"{filtered['الرمز'].nunique():,}")
+        if "حجم التداول" in filtered.columns:
+            m3.metric("إجمالي الحجم", f"{filtered['حجم التداول'].fillna(0).sum():,.0f}")
+        if "القيمة التقديرية ($)" in filtered.columns:
+            m4.metric("القيمة التقديرية", money(filtered["القيمة التقديرية ($)"].fillna(0).sum()))
+
+        preferred = ["الرمز", "نوع العقد", "تاريخ الانتهاء", "مدة الانتهاء",
+                     "أيام للانتهاء", "عدد العقود المتداولة", "حجم التداول",
+                     "العقود المفتوحة", "الحجم / العقود المفتوحة",
+                     "القيمة التقديرية ($)", "نسبة Put/Call", "تاريخ الجلسة",
+                     "وقت البيانات", "المصدر"]
+        visible = [c for c in preferred if c in filtered.columns]
+        visible += [c for c in filtered.columns if c not in visible and c not in ("id", "ID")]
+        display = filtered[visible].copy()
+        if "القيمة التقديرية ($)" in display.columns:
+            display["القيمة التقديرية ($)"] = display["القيمة التقديرية ($)"].apply(money)
+        if "الحجم / العقود المفتوحة" in display.columns:
+            display["الحجم / العقود المفتوحة"] = pd.to_numeric(display["الحجم / العقود المفتوحة"], errors="coerce").round(2)
+        if "نسبة Put/Call" in display.columns:
+            display["نسبة Put/Call"] = pd.to_numeric(display["نسبة Put/Call"], errors="coerce").round(2)
+
+        st.dataframe(display, use_container_width=True, hide_index=True, height=430)
+        if selected_symbol != "الكل":
+            st.success(f"تعرض الآن {len(filtered)} سجلاً للسهم {selected_symbol} فقط.")
+        if len(filtered) == 0:
+            st.info("لا توجد سجلات مطابقة لهذا الاختيار ضمن البيانات التي أعادها المصدر.")
+
+        with st.expander("تفاصيل استجابة المصدر الخام"):
+            st.json(flow_meta)
+except Exception as e:
+    st.error(f"تعذر تحميل التدفقات: {e}")
 
 st.divider()
-st.header("التحليل الفني متعدد الفواصل")
+st.header("تحليل السهم متعدد الفواصل")
 with st.form("scan_form"):
-    ticker = st.text_input("رمز السهم أو المؤشر", value="SPY").strip().upper()
+    ticker = st.text_input("رمز السهم", value="AMD").strip().upper()
     timeframe = st.selectbox("الفاصل الزمني", ["15 دقيقة", "ساعة", "4 ساعات", "يومي"], index=3)
     submitted = st.form_submit_button("حلّل السهم", use_container_width=True)
 
-INTERVALS = {
-    "15 دقيقة": ("15m", "60d"),
-    "ساعة": ("1h", "730d"),
-    "4 ساعات": ("1h", "730d"),
-    "يومي": ("1d", "2y"),
-}
+INTERVALS = {"15 دقيقة": ("15m", "60d"), "ساعة": ("1h", "730d"),
+             "4 ساعات": ("1h", "730d"), "يومي": ("1d", "2y")}
 
 if submitted:
-    if not ticker:
-        st.error("أدخل رمز السهم أولاً.")
-        st.stop()
-    interval, period = INTERVALS[timeframe]
     try:
-        with st.spinner("جارٍ تحميل البيانات وتحليلها..."):
-            hist = yf.Ticker(ticker).history(period=period, interval=interval, auto_adjust=True)
-            if timeframe == "4 ساعات" and not hist.empty:
-                hist = hist.resample("4h").agg({"Open":"first","High":"max","Low":"min","Close":"last","Volume":"sum"}).dropna(subset=["Close"])
-            if hist.empty or len(hist) < 20:
-                st.error("لم تصل بيانات كافية لهذا الرمز والفاصل.")
-                st.stop()
+        interval, period = INTERVALS[timeframe]
+        hist = yf.Ticker(ticker).history(period=period, interval=interval, auto_adjust=True)
+        if timeframe == "4 ساعات" and not hist.empty:
+            hist = hist.resample("4h").agg({"Open":"first","High":"max","Low":"min","Close":"last","Volume":"sum"}).dropna(subset=["Close"])
+        if hist.empty or len(hist) < 20:
+            st.error("لا توجد بيانات كافية لهذا الرمز والفاصل.")
+        else:
             close = hist["Close"].dropna()
             last, prev = float(close.iloc[-1]), float(close.iloc[-2])
             change = (last / prev - 1) * 100 if prev else np.nan
-            sma20 = close.rolling(20).mean().iloc[-1]
-            sma50 = close.rolling(50).mean().iloc[-1]
+            sma20, sma50 = close.rolling(20).mean().iloc[-1], close.rolling(50).mean().iloc[-1]
             delta = close.diff()
-            gain = delta.clip(lower=0).rolling(14).mean()
-            loss = (-delta.clip(upper=0)).rolling(14).mean()
-            rs = gain / loss.replace(0, np.nan)
+            avg_gain, avg_loss = delta.clip(lower=0).rolling(14).mean(), (-delta.clip(upper=0)).rolling(14).mean()
+            rs = avg_gain / avg_loss.replace(0, np.nan)
             rsi = (100 - 100/(1+rs)).iloc[-1]
             momentum = (last / close.iloc[-min(20, len(close))] - 1) * 100
             score = (1 if last > sma20 else -1) + (1 if sma20 > sma50 else -1) + (1 if momentum > 0 else -1) + (1 if rsi >= 55 else (-1 if rsi <= 45 else 0))
-        st.subheader(f"نتيجة {ticker} — {timeframe}")
-        a,b,c,d = st.columns(4)
-        a.metric("السعر", f"{last:,.2f}", f"{change:+.2f}%")
-        b.metric("RSI 14", f"{rsi:.1f}" if np.isfinite(rsi) else "غير متاح")
-        c.metric("زخم", f"{momentum:+.2f}%")
-        d.metric("درجة الاتجاه", f"{score:+d}/4")
-        if score >= 2:
-            st.success("ميل فني صاعد — CALL bias، وليس توصية بشراء عقد.")
-        elif score <= -2:
-            st.error("ميل فني هابط — PUT bias، وليس توصية بشراء عقد.")
-        else:
-            st.warning("انتظار — الإشارات غير متوافقة.")
-        chart = hist[["Close"]].rename(columns={"Close":"السعر"})
-        chart["متوسط 20"] = close.rolling(20).mean()
-        chart["متوسط 50"] = close.rolling(50).mean()
-        st.line_chart(chart, use_container_width=True)
-        st.caption(f"آخر شمعة: {hist.index[-1]}")
+            st.subheader(f"{ticker} — {timeframe}")
+            a,b,c,d = st.columns(4)
+            a.metric("السعر", f"{last:,.2f}", f"{change:+.2f}%")
+            b.metric("RSI 14", f"{rsi:.1f}" if np.isfinite(rsi) else "—")
+            c.metric("الزخم", f"{momentum:+.2f}%")
+            d.metric("درجة الاتجاه", f"{score:+d}/4")
+            if score >= 2:
+                st.success("ميل فني صاعد — CALL bias، وليس توصية شراء.")
+            elif score <= -2:
+                st.error("ميل فني هابط — PUT bias، وليس توصية شراء.")
+            else:
+                st.warning("انتظار — الإشارات غير متوافقة.")
+            chart = hist[["Close"]].rename(columns={"Close":"السعر"})
+            chart["متوسط 20"] = close.rolling(20).mean()
+            chart["متوسط 50"] = close.rolling(50).mean()
+            st.line_chart(chart, use_container_width=True)
     except Exception as e:
         st.error(f"تعذر التحليل: {e}")
 
-st.caption(f"وقت عرض الصفحة: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')}")
-st.warning("مهم: SquawkFlow يذكر أن تدفقات الخيارات منشورة بعد الالتقاط بـ15 دقيقة على الأقل، وهي مجموعات مجمعة وليست صفقات فردية. بيانات Gamma مشتقة من بيانات خيارات متأخرة. لا تُعامل كبيانات لحظية أو كتأكيد لهوية المؤسسات.")
+st.caption("القيمة التقديرية ليست بالضرورة Premium مدفوعاً فعلياً. Vol/OI لا يثبت أن العقود افتتاحية. بيانات المصدر قد تكون متأخرة.")
