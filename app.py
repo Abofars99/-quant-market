@@ -45,7 +45,7 @@ def first(row, *keys, default=None):
 
 @st.cache_data(ttl=30, show_spinner=False)
 def load_flow():
-    return api_get("/api/v1/options/flow/unusual", {"limit": 250})
+    return api_get("/api/v1/options/flow/unusual", {"limit": 100})
 
 def build_flow_frame(payload):
     data = extract_data(payload)
