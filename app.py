@@ -127,20 +127,105 @@ def build_flow_frame(payload):
         df = df.sort_values("القيمة التقديرية ($)", ascending=False, na_position="last")
     return df, data
 
+# Bullflow public closing snapshot: free, no account/API key; not live flow.
+BULLFLOW_BASE = "https://api.bullflow.io"
+
+@st.cache_data(ttl=900, show_spinner=False)
+def load_bullflow_snapshot(ticker):
+    response = requests.get(
+        f"{BULLFLOW_BASE}/v1/optionsFlowClosingSnapshotSummary",
+        params={"ticker": ticker}, timeout=20
+    )
+    response.raise_for_status()
+    return response.json()
+
+def find_trade_rows(payload):
+    """Find trade-like arrays in differently wrapped API response shapes."""
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for key in ("trades", "largestTrades", "largest_trades", "rows", "items", "results"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return value
+        for key in ("data", "result", "snapshot", "flow", "summary"):
+            value = payload.get(key)
+            if isinstance(value, (dict, list)):
+                found = find_trade_rows(value)
+                if found:
+                    return found
+    return []
+
+def render_bullflow_snapshot():
+    st.subheader("أكبر صفقات الخيارات — Bullflow المجاني")
+    st.caption("ملخص آخر جلسة إغلاق متاحة فقط، دون تسجيل أو مفتاح API؛ ليس تدفقاً لحظياً ولا يعرض كل الصفقات.")
+    ticker = st.text_input("رمز السهم لملخص Bullflow", value="TSLA", key="bullflow_ticker").strip().upper()
+    if st.button("تحميل ملخص Bullflow", key="load_bullflow", use_container_width=True):
+        if not ticker:
+            st.warning("أدخل رمز السهم أولاً.")
+        else:
+            try:
+                payload = load_bullflow_snapshot(ticker)
+                rows = find_trade_rows(payload)
+                if not rows:
+                    st.info("لم يعِد المصدر قائمة صفقات لهذا الرمز. قد لا يكون الرمز ضمن تغطية الملخص المجاني.")
+                    with st.expander("استجابة Bullflow الخام"):
+                        st.json(payload)
+                else:
+                    st.caption(f"عدد الصفقات المعادة: {min(len(rows), 12)} — المصدر قد يقتصر على أكبر 12 صفقة.")
+                    for trade in rows[:12]:
+                        if not isinstance(trade, dict):
+                            continue
+                        contract = str(first(trade, "optionSymbol", "option_symbol", "contractSymbol", "symbol", default=""))
+                        typ = str(first(trade, "optionType", "type", "right", default="—")).upper()
+                        typ = "CALL" if typ in ("C", "CALL") else ("PUT" if typ in ("P", "PUT") else typ)
+                        strike = first(trade, "strikePrice", "strike", "strike_price", default="—")
+                        expiry = first(trade, "expirationDate", "expiry", "expiration", "expiration_date", default="—")
+                        qty = first(trade, "tradeSize", "size", "contracts", "quantity", default=None)
+                        premium = first(trade, "premium", "tradePremium", "totalPremium", "alertPremium", default=None)
+                        fill = first(trade, "averageFillPrice", "avgFillPrice", "fillPrice", "tradePrice", "price", default=None)
+                        # Use provider's total premium when available; otherwise derive only from a per-contract fill price.
+                        if premium is not None and pd.notna(premium):
+                            paid_value = money(premium)
+                            value_note = "Premium المعلن من المصدر"
+                        elif fill is not None and qty is not None and pd.notna(fill) and pd.notna(qty):
+                            paid_value = money(float(fill) * 100 * float(qty))
+                            value_note = "قيمة محسوبة من سعر التنفيذ × 100 × الكمية"
+                        else:
+                            paid_value = "غير متاحة في بيانات المصدر"
+                            value_note = "قيمة العقود"
+                        side = first(trade, "side", "executionSide", "tradeSide", default="—")
+                        timestamp = first(trade, "timestamp", "tradeTime", "time", default="—")
+                        with st.container(border=True):
+                            st.markdown(f"### {ticker}　{'🟢' if typ == 'CALL' else ('🔴' if typ == 'PUT' else '⚪')} {typ}")
+                            a,b = st.columns(2)
+                            a.markdown(f"**سعر التنفيذ (Strike)**\n\n{strike}")
+                            b.markdown(f"**تاريخ انتهاء العقد**\n\n{expiry}")
+                            c,d = st.columns(2)
+                            c.markdown(f"**الكمية**\n\n{qty if qty is not None else 'غير متاحة'}")
+                            d.markdown(f"**{value_note}**\n\n{paid_value}")
+                            st.caption(f"العقد: {contract or '—'} | جهة التنفيذ: {side} | الوقت: {timestamp}")
+                    with st.expander("استجابة Bullflow الخام"):
+                        st.json(payload)
+            except Exception as exc:
+                st.error(f"تعذر تحميل ملخص Bullflow: {exc}")
+
 def money(v):
     try:
         return f"${float(v):,.0f}"
     except Exception:
         return "—"
 
-st.header("تدفقات الخيارات")
+render_bullflow_snapshot()
+st.divider()
+st.header("تدفقات الخيارات — SquawkFlow")
 c1, c2, c3 = st.columns([1,1,1])
 with c1:
     if st.button("🔄 تحديث التدفقات", use_container_width=True):
         load_flow.clear()
         st.rerun()
 with c2:
-    st.caption("المصدر: SquawkFlow")
+    st.caption("المصدر: SquawkFlow — منفصل عن ملخص Bullflow المجاني")
 with c3:
     st.caption("التحديث التلقائي: كل 30 ثانية عند إعادة تحميل الصفحة")
 
