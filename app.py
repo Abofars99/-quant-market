@@ -66,6 +66,15 @@ def build_flow_frame(payload):
                       ("strike", "strikeprice", "strike_price", "optionstrike")]
     if "سعر التنفيذ" not in df.columns and strike_aliases:
         df = df.rename(columns={strike_aliases[0]: "سعر التنفيذ"})
+    # تطبيع حقول الصفقة الفردية إن أرسلها المصدر بأسماء متداولة
+    trade_price_aliases = [c for c in df.columns if str(c).lower().split(".")[-1] in
+                           ("tradeprice", "executionprice", "fillprice", "avgfillprice", "optionprice", "premiumpercontract")]
+    if "سعر تنفيذ العقد" not in df.columns and trade_price_aliases:
+        df = df.rename(columns={trade_price_aliases[0]: "سعر تنفيذ العقد"})
+    quantity_aliases = [c for c in df.columns if str(c).lower().split(".")[-1] in
+                        ("quantity", "qty", "contracts", "contractcount", "tradedcontracts", "volume")]
+    if "الكمية" not in df.columns and quantity_aliases:
+        df = df.rename(columns={quantity_aliases[0]: "الكمية"})
     # إزالة عمود الفهرس/المعرف التقني إن وجد، مع الاحتفاظ به داخل التفاصيل فقط
     aliases = {
         "ticker": "الرمز", "symbol": "الرمز",
@@ -74,8 +83,12 @@ def build_flow_frame(payload):
         "expiry": "تاريخ الانتهاء", "expiration": "تاريخ الانتهاء",
         "expiryBucket": "مدة الانتهاء", "daysToExpiry": "أيام للانتهاء",
         "type": "نوع العقد", "optionType": "نوع العقد", "right": "نوع العقد",
-        "tradedContracts": "عدد العقود المتداولة",
-        "totalVolume": "حجم التداول", "volume": "حجم التداول",
+        "tradedContracts": "الكمية", "contracts": "الكمية", "contractCount": "الكمية",
+        "quantity": "الكمية", "qty": "الكمية",
+        "totalVolume": "الكمية", "volume": "الكمية",
+        "tradePrice": "سعر تنفيذ العقد", "executionPrice": "سعر تنفيذ العقد",
+        "fillPrice": "سعر تنفيذ العقد", "avgFillPrice": "سعر تنفيذ العقد",
+        "optionPrice": "سعر تنفيذ العقد", "premiumPerContract": "سعر تنفيذ العقد",
         "totalOpenInterest": "العقود المفتوحة", "openInterest": "العقود المفتوحة",
         "volumeOiRatio": "الحجم / العقود المفتوحة", "volOi": "الحجم / العقود المفتوحة",
         "estimatedPremium": "القيمة التقديرية ($)", "premium": "القيمة التقديرية ($)",
@@ -92,7 +105,7 @@ def build_flow_frame(payload):
         df["نوع العقد"] = df["نوع العقد"].astype(str).str.upper().replace({
             "CALL": "CALL", "PUT": "PUT", "C": "CALL", "P": "PUT"
         })
-    for col in ["عدد العقود المتداولة", "حجم التداول", "العقود المفتوحة",
+    for col in ["الكمية", "سعر تنفيذ العقد", "عدد العقود المتداولة", "حجم التداول", "العقود المفتوحة",
                 "الحجم / العقود المفتوحة", "القيمة التقديرية ($)", "نسبة Put/Call",
                 "أيام للانتهاء"]:
         if col in df.columns:
@@ -144,57 +157,37 @@ try:
         if selected_type != "الكل" and "نوع العقد" in filtered.columns:
             filtered = filtered[filtered["نوع العقد"] == selected_type]
 
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("عدد السجلات", f"{len(filtered):,}")
-        m2.metric("عدد الأسهم", f"{filtered['الرمز'].nunique():,}")
-        if "حجم التداول" in filtered.columns:
-            m3.metric("إجمالي الحجم", f"{filtered['حجم التداول'].fillna(0).sum():,.0f}")
-        if "القيمة التقديرية ($)" in filtered.columns:
-            m4.metric("القيمة التقديرية", money(filtered["القيمة التقديرية ($)"].fillna(0).sum()))
-
-        preferred = ["الرمز", "نوع العقد", "سعر التنفيذ", "تاريخ الانتهاء", "مدة الانتهاء",
-                     "أيام للانتهاء", "عدد العقود المتداولة", "حجم التداول",
-                     "العقود المفتوحة", "الحجم / العقود المفتوحة",
-                     "القيمة التقديرية ($)", "نسبة Put/Call", "تاريخ الجلسة",
-                     "وقت البيانات", "المصدر"]
-        visible = [c for c in preferred if c in filtered.columns]
-        visible += [c for c in filtered.columns if c not in visible and c not in ("id", "ID")]
-        display = filtered[visible].copy()
-        if "القيمة التقديرية ($)" in display.columns:
-            display["القيمة التقديرية ($)"] = display["القيمة التقديرية ($)"].apply(money)
-        if "الحجم / العقود المفتوحة" in display.columns:
-            display["الحجم / العقود المفتوحة"] = pd.to_numeric(display["الحجم / العقود المفتوحة"], errors="coerce").round(2)
-        if "نسبة Put/Call" in display.columns:
-            display["نسبة Put/Call"] = pd.to_numeric(display["نسبة Put/Call"], errors="coerce").round(2)
-
-        st.subheader("العقود — عرض البطاقات")
+        st.subheader("الصفقات — عرض مختصر")
+        st.caption("المعروض لكل سجل: سعر التنفيذ، تاريخ الانتهاء، الكمية، وقيمة العقود. لا تُحسب قيمة شراء فعلية إلا إذا أرسل المصدر سعر تنفيذ الصفقة الفردية.")
         if len(filtered) == 0:
             st.info("لا توجد سجلات مطابقة لهذا الاختيار ضمن البيانات التي أعادها المصدر.")
         else:
-            # بطاقات مرنة وواضحة على شاشة الجوال بدلاً من جدول عريض
             for _, row in filtered.head(100).iterrows():
                 symbol = str(row.get("الرمز", "—"))
                 option_type = str(row.get("نوع العقد", "—"))
                 badge = "🟢 CALL" if option_type == "CALL" else ("🔴 PUT" if option_type == "PUT" else option_type)
                 expiry = row.get("تاريخ الانتهاء", "—")
-                strike = row.get("سعر التنفيذ", first(row, "strike", "Strike", "strikePrice", "strike_price", default="—"))
+                strike = first(row, "سعر التنفيذ", "strike", "Strike", "strikePrice", "strike_price", default="—")
                 if pd.isna(strike):
-                    strike = "—"
-                volume = first(row, "حجم التداول", "عدد العقود المتداولة", default="—")
-                oi = row.get("العقود المفتوحة", "—")
-                vol_oi = row.get("الحجم / العقود المفتوحة", "—")
-                premium = money(row.get("القيمة التقديرية ($)", None))
+                    strike = "غير متوفر من المصدر"
+                quantity = first(row, "الكمية", "عدد العقود المتداولة", "حجم التداول", "volume", default=None)
+                quantity_text = f"{float(quantity):,.0f}" if quantity is not None and pd.notna(quantity) else "غير متوفرة"
+                trade_price = first(row, "سعر تنفيذ العقد", "tradePrice", "executionPrice", "fillPrice", "avgFillPrice", default=None)
+                # لا نستخدم estimatedPremium أو إجمالي premium المجمّع كقيمة شراء فعلية.
+                if trade_price is not None and pd.notna(trade_price) and quantity is not None and pd.notna(quantity):
+                    contract_value = money(float(trade_price) * 100 * float(quantity))
+                    value_label = "قيمة العقود حسب سعر التنفيذ"
+                else:
+                    contract_value = "غير متاحة — المصدر لا يرسل سعر الصفقة الفردية"
+                    value_label = "قيمة العقود المشتراة"
                 with st.container(border=True):
                     st.markdown(f"### {symbol}　{badge}")
                     a, b = st.columns(2)
                     a.markdown(f"**سعر التنفيذ (Strike)**\n\n{strike}")
-                    b.markdown(f"**الانتهاء**\n\n{expiry}")
+                    b.markdown(f"**تاريخ انتهاء العقد**\n\n{expiry}")
                     c, d = st.columns(2)
-                    c.markdown(f"**حجم العقود**\n\n{volume}")
-                    d.markdown(f"**Open Interest**\n\n{oi}")
-                    e, f = st.columns(2)
-                    e.markdown(f"**Vol/OI**\n\n{vol_oi}")
-                    f.markdown(f"**Premium التقديري**\n\n{premium}")
+                    c.markdown(f"**الكمية**\n\n{quantity_text}")
+                    d.markdown(f"**{value_label}**\n\n{contract_value}")
         if selected_symbol != "الكل":
             st.success(f"تعرض الآن {len(filtered)} سجلاً للسهم {selected_symbol} فقط.")
 
@@ -251,4 +244,4 @@ if submitted:
     except Exception as e:
         st.error(f"تعذر التحليل: {e}")
 
-st.caption("القيمة التقديرية ليست بالضرورة Premium مدفوعاً فعلياً. Vol/OI لا يثبت أن العقود افتتاحية. بيانات المصدر قد تكون متأخرة.")
+st.caption("تنبيه: إذا كانت بيانات المصدر تجميعية وليست تنفيذات فردية، فالكمية ليست بالضرورة كمية صفقة واحدة. لا يمكن إثبات أن العقد مشتَرى أو حساب قيمة شراء فعلية دون سعر تنفيذ الصفقة واتجاهها. بيانات المصدر قد تكون متأخرة.")
