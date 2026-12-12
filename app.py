@@ -39,8 +39,16 @@ def extract_data(payload):
 
 def first(row, *keys, default=None):
     for key in keys:
-        if key in row and pd.notna(row[key]):
-            return row[key]
+        if key in row:
+            value = row[key]
+            # تجاهل القيم المركبة؛ هذه الدالة مخصصة لقيمة واحدة في الصف
+            if isinstance(value, (list, tuple, dict, np.ndarray, pd.Series)):
+                continue
+            try:
+                if pd.notna(value):
+                    return value
+            except (TypeError, ValueError):
+                continue
     return default
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -97,6 +105,10 @@ def build_flow_frame(payload):
     }
     # بعض الاستجابات تسبق الصفوف بمعرّف رقمي؛ لا نعرضه كأنه رمز السهم
     df = df.rename(columns={k:v for k,v in aliases.items() if k in df.columns})
+    # قد يعيد المصدر أكثر من اسم للحقل نفسه (مثل volume و quantity).
+    # بعد توحيد الأسماء نحذف الأعمدة المكررة حتى لا تتحول df[col] إلى DataFrame
+    # ويتسبب ذلك بخطأ pandas: arg must be a list, tuple, 1-d array, or Series.
+    df = df.loc[:, ~df.columns.duplicated(keep="first")].copy()
     if "الرمز" not in df.columns:
         return pd.DataFrame(), data
 
