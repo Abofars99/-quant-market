@@ -160,11 +160,34 @@ try:
         if "نسبة Put/Call" in display.columns:
             display["نسبة Put/Call"] = pd.to_numeric(display["نسبة Put/Call"], errors="coerce").round(2)
 
-        st.dataframe(display, use_container_width=True, hide_index=True, height=430)
-        if selected_symbol != "الكل":
-            st.success(f"تعرض الآن {len(filtered)} سجلاً للسهم {selected_symbol} فقط.")
+        st.subheader("العقود — عرض البطاقات")
         if len(filtered) == 0:
             st.info("لا توجد سجلات مطابقة لهذا الاختيار ضمن البيانات التي أعادها المصدر.")
+        else:
+            # بطاقات مرنة وواضحة على شاشة الجوال بدلاً من جدول عريض
+            for _, row in filtered.head(100).iterrows():
+                symbol = str(row.get("الرمز", "—"))
+                option_type = str(row.get("نوع العقد", "—"))
+                badge = "🟢 CALL" if option_type == "CALL" else ("🔴 PUT" if option_type == "PUT" else option_type)
+                expiry = row.get("تاريخ الانتهاء", "—")
+                strike = first(row, "strike", "Strike", "strikePrice", default="—")
+                volume = first(row, "حجم التداول", "عدد العقود المتداولة", default="—")
+                oi = row.get("العقود المفتوحة", "—")
+                vol_oi = row.get("الحجم / العقود المفتوحة", "—")
+                premium = money(row.get("القيمة التقديرية ($)", None))
+                with st.container(border=True):
+                    st.markdown(f"### {symbol}　{badge}")
+                    a, b = st.columns(2)
+                    a.markdown(f"**Strike**\n\n{strike}")
+                    b.markdown(f"**الانتهاء**\n\n{expiry}")
+                    c, d = st.columns(2)
+                    c.markdown(f"**حجم العقود**\n\n{volume}")
+                    d.markdown(f"**Open Interest**\n\n{oi}")
+                    e, f = st.columns(2)
+                    e.markdown(f"**Vol/OI**\n\n{vol_oi}")
+                    f.markdown(f"**Premium التقديري**\n\n{premium}")
+        if selected_symbol != "الكل":
+            st.success(f"تعرض الآن {len(filtered)} سجلاً للسهم {selected_symbol} فقط.")
 
         with st.expander("تفاصيل استجابة المصدر الخام"):
             st.json(flow_meta)
